@@ -25,21 +25,36 @@ console.log('✅ Firebase Admin SDK initialized successfully!');
 // ... your existing /send-notification endpoints ...
 
 // ==========================================
-// ROUTE 1: Send Notification to Single Device
+// ROUTE 1: Send Notification to Single or Multiple Devices
 // ==========================================
 app.post('/send-notification', async (req, res) => {
-    const { token, title, body, data } = req.body;
+    const { token, tokens, title, body, data } = req.body;
 
-    // Validate input
-    if (!token) {
+    // Handle both single token and multiple tokens
+    let fcmTokens = [];
+
+    if (tokens && Array.isArray(tokens)) {
+        // Multiple tokens provided as array
+        fcmTokens = tokens.filter(t => t && t.trim() !== '');
+    } else if (token) {
+        // Single token provided
+        fcmTokens = [token];
+    } else {
         return res.status(400).json({
             success: false,
-            error: 'FCM token is required',
+            error: 'At least one FCM token is required (provide "token" or "tokens" array)',
         });
     }
 
-    // Construct the message
-    const message = {
+    if (fcmTokens.length === 0) {
+        return res.status(400).json({
+            success: false,
+            error: 'No valid FCM tokens provided',
+        });
+    }
+
+    // Construct the message payload
+    const messagePayload = {
         notification: {
             title: title || 'Default Title',
             body: body || 'Default notification body',
@@ -48,18 +63,55 @@ app.post('/send-notification', async (req, res) => {
             click_action: 'FLUTTER_NOTIFICATION_CLICK',
             custom_key: 'custom_value',
         },
-        token: token,
     };
 
     try {
-        const response = await admin.messaging().send(message);
-        console.log('✅ Successfully sent message:', response);
+        if (fcmTokens.length === 1) {
+            // Send to single device
+            const message = {
+                ...messagePayload,
+                token: fcmTokens[0],
+            };
 
-        res.status(200).json({
-            success: true,
-            message: 'Notification sent successfully',
-            messageId: response,
-        });
+            const response = await admin.messaging().send(message);
+            console.log('✅ Successfully sent message to 1 device:', response);
+
+            res.status(200).json({
+                success: true,
+                message: 'Notification sent successfully',
+                messageId: response,
+                totalSent: 1,
+            });
+        } else {
+            // Send to multiple devices using multicast
+            const message = {
+                ...messagePayload,
+                tokens: fcmTokens,
+            };
+
+            const response = await admin.messaging().sendEachForMulticast(message);
+            console.log(`✅ Successfully sent message to ${response.successCount}/${fcmTokens.length} devices`);
+
+            // Collect details about failures
+            const failedTokens = [];
+            response.responses.forEach((resp, idx) => {
+                if (!resp.success) {
+                    failedTokens.push({
+                        token: fcmTokens[idx],
+                        error: resp.error.message,
+                    });
+                }
+            });
+
+            res.status(200).json({
+                success: true,
+                message: `Notification sent to ${response.successCount} out of ${fcmTokens.length} devices`,
+                successCount: response.successCount,
+                failureCount: response.failureCount,
+                totalDevices: fcmTokens.length,
+                failedTokens: failedTokens.length > 0 ? failedTokens : undefined,
+            });
+        }
     } catch (error) {
         console.error('❌ Error sending message:', error);
 
@@ -69,7 +121,6 @@ app.post('/send-notification', async (req, res) => {
         });
     }
 });
-
 
 
 // ==========================================
